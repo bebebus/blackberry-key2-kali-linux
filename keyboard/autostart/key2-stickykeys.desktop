@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=BlackBerry KEY2 StickyKeys
+Exec=/bin/sh -c "sleep 2 && /usr/local/bin/key2-stickykeys"
+OnlyShowIn=XFCE;
+X-GNOME-Autostart-enabled=true

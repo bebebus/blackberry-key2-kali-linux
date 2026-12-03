@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+import fcntl, glob, os, struct
+
+EVIOCSKEYCODE_V2 = 0x40284504
+REMAPS = {
+    0x1d: 1,   # physical 0/Mic key (was 586 KEY_DICTATE) -> KEY_ESC (1)
+    0x3e: 41,  # physical $ key     (was 434 KEY_DOLLAR)  -> KEY_GRAVE (41)
+}
+
+for ev in sorted(glob.glob("/sys/class/input/event*/device/name")):
+    try:
+        if open(ev).read().strip() != "STMPE keypad":
+            continue
+    except OSError:
+        continue
+    dev = "/dev/input/" + ev.split("/")[4]
+    fd = os.open(dev, os.O_RDWR)
+    try:
+        for sc, kc in REMAPS.items():
+            buf = bytearray(40)
+            struct.pack_into("<BBHI", buf, 0, 0, 4, 0, kc)
+            struct.pack_into("<I", buf, 8, sc)
+            fcntl.ioctl(fd, EVIOCSKEYCODE_V2, buf, True)
+    finally:
+        os.close(fd)

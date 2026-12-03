@@ -1,0 +1,10 @@
+[Configuration]
+FontName=DejaVu Sans Mono 9
+MiscDefaultGeometry=58x38
+ColorForeground=#e6edf3
+ColorBackground=#0d1117
+ScrollingLines=5000
+MiscMenubarDefault=FALSE
+MiscBordersDefault=TRUE
+MiscToolbarDefault=FALSE
+MiscMouseAutohide=FALSE

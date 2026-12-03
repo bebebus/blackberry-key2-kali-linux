@@ -1,0 +1,18 @@
+#!/bin/sh
+MODE_FILE="/run/key2-touchpad.mode"
+case "$1" in
+  scroll|mouse|cursor|off)
+    echo "$1" > "$MODE_FILE"
+    sudo pkill -USR1 -f /usr/local/sbin/key2-touchpad 2>/dev/null || pkill -USR1 -f /usr/local/sbin/key2-touchpad 2>/dev/null || true
+    echo "KEY2 touchpad mode: $1"
+    ;;
+  status|"")
+    echo "Current mode: $(cat "$MODE_FILE" 2>/dev/null || echo unknown)"
+    systemctl is-active key2-touchpad.service 2>/dev/null || true
+    echo "Usage: key2-tp [scroll|mouse|cursor|off|status]"
+    ;;
+  *)
+    echo "Usage: key2-tp [scroll|mouse|cursor|off|status]" >&2
+    exit 1
+    ;;
+esac

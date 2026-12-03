@@ -1,0 +1,5 @@
+#!/bin/sh
+setxkbmap -layout bbkey2 2>/dev/null || true
+xkbset sticky -twokey latchlock 2>/dev/null || true
+xkbset exp =sticky 2>/dev/null || true
+exit 0

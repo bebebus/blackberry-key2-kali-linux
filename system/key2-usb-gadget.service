@@ -1,0 +1,16 @@
+[Unit]
+Description=BlackBerry KEY2 USB NCM Gadget Networking (172.16.42.1)
+DefaultDependencies=no
+After=local-fs.target
+Before=network.target ssh.service shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=simple
+ExecStartPre=/usr/local/sbin/key2-usb-gadget.sh
+ExecStart=/usr/sbin/udhcpd -f /etc/udhcpd-usb0.conf
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=sysinit.target multi-user.target rescue.target emergency.target

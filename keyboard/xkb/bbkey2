@@ -1,0 +1,69 @@
+// BlackBerry KEY2 (STMPE keypad) native-feel XKB layout
+// - Physical Alt  (<LALT>, scancode 0x1e) -> Level 3 (ISO_Level3_Shift / Mod5): digits 0-9 & printed symbols
+// - Physical SYM  (<RALT>, scancode 0x1a) -> Level 5 (ISO_Level5_Shift / Mod3): arrows (E/S/D/F), Esc/Tab/Del, programming symbols
+// - Physical $    (<FK13>, scancode 0x3e) -> $ / % / \ / ~
+// - Physical 0/Mic(<FK14>, scancode 0x1d) -> Escape / Tab / 0 / Tab
+// - Physical Speed Key (<LCTL>, scancode 0x2a) -> Control_L
+default partial alphanumeric_keys modifier_keys
+xkb_symbols "basic" {
+    include "us(basic)"
+
+    name[Group1] = "English (US, BlackBerry KEY2)";
+
+    // Explicitly take over <LALT> and <RALT> from Mod1 so Level3 & Level5 actually fire!
+    replace key <LALT> {
+        type[Group1] = "ONE_LEVEL",
+        symbols[Group1] = [ ISO_Level3_Shift ]
+    };
+    replace key <RALT> {
+        type[Group1] = "ONE_LEVEL",
+        symbols[Group1] = [ ISO_Level5_Shift ]
+    };
+    modifier_map Mod5 { <LALT>, ISO_Level3_Shift };
+    modifier_map Mod3 { <RALT>, ISO_Level5_Shift };
+
+    // Row 1: Q W E R T Y U I O P
+    // Level 3 (Alt): # 1 2 3 ( ) _ - + @
+    // Level 5 (SYM): ~ ` Up Esc [ ] < > ^ %
+    key <AD01> { type="EIGHT_LEVEL_ALPHABETIC", [ q, Q, numbersign,  numbersign,  asciitilde,  asciitilde,  NoSymbol, NoSymbol ] };
+    key <AD02> { type="EIGHT_LEVEL_ALPHABETIC", [ w, W, 1,           1,           grave,       grave,       NoSymbol, NoSymbol ] };
+    key <AD03> { type="EIGHT_LEVEL_ALPHABETIC", [ e, E, 2,           2,           Up,          Up,          NoSymbol, NoSymbol ] };
+    key <AD04> { type="EIGHT_LEVEL_ALPHABETIC", [ r, R, 3,           3,           Escape,      Escape,      NoSymbol, NoSymbol ] };
+    key <AD05> { type="EIGHT_LEVEL_ALPHABETIC", [ t, T, parenleft,   parenleft,   bracketleft, bracketleft, NoSymbol, NoSymbol ] };
+    key <AD06> { type="EIGHT_LEVEL_ALPHABETIC", [ y, Y, parenright,  parenright,  bracketright,bracketright,NoSymbol, NoSymbol ] };
+    key <AD07> { type="EIGHT_LEVEL_ALPHABETIC", [ u, U, underscore,  underscore,  less,        less,        NoSymbol, NoSymbol ] };
+    key <AD08> { type="EIGHT_LEVEL_ALPHABETIC", [ i, I, minus,       minus,       greater,     greater,     NoSymbol, NoSymbol ] };
+    key <AD09> { type="EIGHT_LEVEL_ALPHABETIC", [ o, O, plus,        plus,        asciicircum, asciicircum, NoSymbol, NoSymbol ] };
+    key <AD10> { type="EIGHT_LEVEL_ALPHABETIC", [ p, P, at,          at,          percent,     percent,     NoSymbol, NoSymbol ] };
+
+    // Row 2: A S D F G H J K L BackSpace
+    // Level 3 (Alt): * 4 5 6 / : ; ' " Delete
+    // Level 5 (SYM): = Left Down Right \ | & ` ~ Delete
+    key <AC01> { type="EIGHT_LEVEL_ALPHABETIC", [ a, A, asterisk,    asterisk,    equal,       equal,       NoSymbol, NoSymbol ] };
+    key <AC02> { type="EIGHT_LEVEL_ALPHABETIC", [ s, S, 4,           4,           Left,        Left,        NoSymbol, NoSymbol ] };
+    key <AC03> { type="EIGHT_LEVEL_ALPHABETIC", [ d, D, 5,           5,           Down,        Down,        NoSymbol, NoSymbol ] };
+    key <AC04> { type="EIGHT_LEVEL_ALPHABETIC", [ f, F, 6,           6,           Right,       Right,       NoSymbol, NoSymbol ] };
+    key <AC05> { type="EIGHT_LEVEL_ALPHABETIC", [ g, G, slash,       slash,       backslash,   backslash,   NoSymbol, NoSymbol ] };
+    key <AC06> { type="EIGHT_LEVEL_ALPHABETIC", [ h, H, colon,       colon,       bar,         bar,         NoSymbol, NoSymbol ] };
+    key <AC07> { type="EIGHT_LEVEL_ALPHABETIC", [ j, J, semicolon,   semicolon,   ampersand,   ampersand,   NoSymbol, NoSymbol ] };
+    key <AC08> { type="EIGHT_LEVEL_ALPHABETIC", [ k, K, apostrophe,  apostrophe,  grave,       grave,       NoSymbol, NoSymbol ] };
+    key <AC09> { type="EIGHT_LEVEL_ALPHABETIC", [ l, L, quotedbl,    quotedbl,    asciitilde,  asciitilde,  NoSymbol, NoSymbol ] };
+    key <BKSP> { type="EIGHT_LEVEL",            [ BackSpace, BackSpace, Delete, Delete, Delete, Delete, NoSymbol, NoSymbol ] };
+
+    // Row 3: Alt Z X C V B N M $ Enter
+    // Level 3 (Alt): 7 8 9 ? ! , . \ Return
+    // Level 5 (SYM): { } $ Home End Page_Up Page_Down ~ Escape
+    key <AB01> { type="EIGHT_LEVEL_ALPHABETIC", [ z, Z, 7,           7,           braceleft,   braceleft,   NoSymbol, NoSymbol ] };
+    key <AB02> { type="EIGHT_LEVEL_ALPHABETIC", [ x, X, 8,           8,           braceright,  braceright,  NoSymbol, NoSymbol ] };
+    key <AB03> { type="EIGHT_LEVEL_ALPHABETIC", [ c, C, 9,           9,           dollar,      dollar,      NoSymbol, NoSymbol ] };
+    key <AB04> { type="EIGHT_LEVEL_ALPHABETIC", [ v, V, question,    question,    Home,        Home,        NoSymbol, NoSymbol ] };
+    key <AB05> { type="EIGHT_LEVEL_ALPHABETIC", [ b, B, exclam,      exclam,      End,         End,         NoSymbol, NoSymbol ] };
+    key <AB06> { type="EIGHT_LEVEL_ALPHABETIC", [ n, N, comma,       comma,       Page_Up,     Page_Up,     NoSymbol, NoSymbol ] };
+    key <AB07> { type="EIGHT_LEVEL_ALPHABETIC", [ m, M, period,      period,      Page_Down,   Page_Down,   NoSymbol, NoSymbol ] };
+    key <TLDE> { type="EIGHT_LEVEL",            [ dollar, percent, backslash, backslash, asciitilde, asciitilde, NoSymbol, NoSymbol ] };
+    key <RTRN> { type="EIGHT_LEVEL",            [ Return, Return, Return, Return, Escape, Escape, NoSymbol, NoSymbol ] };
+
+    // Row 4: Shift 0/Mic(<FK14>) Space SYM SpeedKey(Ctrl)
+    key <ESC>  { type="EIGHT_LEVEL",            [ Escape, Tab, 0, 0, Tab, Tab, NoSymbol, NoSymbol ] };
+    key <SPCE> { type="EIGHT_LEVEL",            [ space, space, 0, 0, Tab, Tab, NoSymbol, NoSymbol ] };
+};

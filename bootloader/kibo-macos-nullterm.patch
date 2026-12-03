@@ -1,0 +1,204 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index cf2a63d..84ba742 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -4,11 +4,12 @@ project(kibo C)
+ find_package(PkgConfig REQUIRED)
+ pkg_check_modules(LIBUSB REQUIRED libusb-1.0)
+ 
+-set(CMAKE_C_FLAGS "-Wall -Werror -Wno-error=unused-const-variable=")
++set(CMAKE_C_FLAGS "-Wall -Werror -Wno-unused-const-variable")
+ include_directories("include")
+ 
+ add_executable(kibo src/device.c src/exploit.c src/main.c)
+ 
+-target_include_directories(kibo PRIVATE ${LIBUSB_INCLUDE_DIRS})
++target_include_directories(kibo PRIVATE ${LIBUSB_INCLUDE_DIRS} /opt/homebrew/include)
++target_link_directories(kibo PRIVATE ${LIBUSB_LIBRARY_DIRS})
+ target_link_libraries(kibo PRIVATE ${LIBUSB_LIBRARIES})
+ target_compile_options(kibo PRIVATE ${LIBUSB_CFLAGS_OTHER})
+diff --git a/src/device.c b/src/device.c
+index 4f90422..4ff6083 100644
+--- a/src/device.c
++++ b/src/device.c
+@@ -30,21 +30,30 @@ static char* get_value(char *line)
+ 
+ int read_resp(libusb_device_handle* dev, unsigned char *buffer, size_t size)
+ {
+-	int ret, transferred;
++	int ret, transferred = 0;
++
++	if (size < 2)
++		return -1;
+ 
+ 	ret = libusb_bulk_transfer(dev,
+ 				   FB_BULK_IN_ENDPOINT,
+ 				   buffer,
+-				   size,
++				   (int)(size - 1),
+ 				   &transferred,
+ 				   1000);
+ 
+ 	if (ret != 0)
+ 	{
+-		printf("-: Read failed: %d\n", ret);
++		printf("-: Read failed: %d (%s)\n", ret, libusb_error_name(ret));
+ 		return -1;
+ 	}
+ 
++	buffer[transferred] = '\0';
++	while (transferred > 0 && (buffer[transferred - 1] == '\r' || buffer[transferred - 1] == '\n' || buffer[transferred - 1] == ' '))
++	{
++		buffer[--transferred] = '\0';
++	}
++
+ 	if (transferred >= 4 && strncmp((char*)buffer, "OKAY", 4) == 0)
+ 		return 0;  // signal end
+ 
+@@ -55,17 +64,18 @@ deviceInfo get_devinfo(libusb_device_handle* dev)
+ {
+ 	int ret = 0, tsfd = 0;
+ 	unsigned char devinfo_cmd[9] = "oem info";
+-	const unsigned int cmd_len = 9;
+-	unsigned char responses[64][128];
+-	deviceInfo di = {};
++	const unsigned int cmd_len = 8;
++	unsigned char responses[64][128] = {{0}};
++	int resp_count = 0;
++	deviceInfo di = {0};
+ 	char *val;
+ 
+-	// to get devinfo we send "oem:info" then parse it
++	// to get devinfo we send "oem info" then parse it
+ 
+ 	ret = libusb_bulk_transfer(dev, FB_BULK_OUT_ENDPOINT, devinfo_cmd, cmd_len, &tsfd, 1000);
+-	if (!(ret == 0 && tsfd == cmd_len))
++	if (!(ret == 0 && tsfd == (int)cmd_len))
+ 	{
+-		printf("kibo: Failed to write to device.\n\tDebug: %x != %x\n", tsfd, cmd_len);
++		printf("kibo: Failed to write to device.\n\tDebug: %x != %x (%s)\n", tsfd, cmd_len, libusb_error_name(ret));
+ 		return di;
+ 	}
+ 
+@@ -76,46 +86,60 @@ deviceInfo get_devinfo(libusb_device_handle* dev)
+ 
+ 		if (len <= 0)
+ 			break;
++		resp_count++;
++		printf("  [raw %02d] %s\n", i, (char*)responses[i]);
+ 	}
+ 
+-	val = get_value((char*)responses[2]); // Primary BC
+-	if (val)
++	if (resp_count > 2)
+ 	{
+-		if (strcmp(val, "ACT575") == 0)
+-			di.bcVer = ACT575;
+-		else if (strcmp(val, "ACQ160") == 0)
+-			di.bcVer = ACQ160;
+-		else if (strcmp(val, "ACA360") == 0)
+-			di.bcVer = ACA360;
++		val = get_value((char*)responses[2]); // Primary BC
++		if (val)
++		{
++			if (strcmp(val, "ACT575") == 0)
++				di.bcVer = ACT575;
++			else if (strcmp(val, "ACQ160") == 0)
++				di.bcVer = ACQ160;
++			else if (strcmp(val, "ACA360") == 0)
++				di.bcVer = ACA360;
++		}
+ 	}
+ 
+-	val = get_value((char*)responses[6]); // Alt BC
+-	if (val)
++	if (resp_count > 6)
+ 	{
+-		if (strcmp(val, "ACT575") == 0)
+-			di.bcVer_alt = ACT575;
+-		else if (strcmp(val, "ACQ160") == 0)
+-			di.bcVer_alt = ACQ160;
+-		else if (strcmp(val, "ACA360") == 0)
+-			di.bcVer_alt = ACA360;
++		val = get_value((char*)responses[6]); // Alt BC
++		if (val)
++		{
++			if (strcmp(val, "ACT575") == 0)
++				di.bcVer_alt = ACT575;
++			else if (strcmp(val, "ACQ160") == 0)
++				di.bcVer_alt = ACQ160;
++			else if (strcmp(val, "ACA360") == 0)
++				di.bcVer_alt = ACA360;
++		}
+ 	}
+ 
+-	val = get_value((char*)responses[9]); // SecureBoot status
+-	if (val)
++	if (resp_count > 9)
+ 	{
+-		if (strcmp(val, "false") == 0)
+-			di.secure = true;
+-		else
+-			di.secure = false;
++		val = get_value((char*)responses[9]); // SecureBoot status
++		if (val)
++		{
++			if (strcmp(val, "false") == 0)
++				di.secure = true;
++			else
++				di.secure = false;
++		}
+ 	}
+ 
+-	val = get_value((char*)responses[13]); // Model
+-	if (val)
++	if (resp_count > 13)
+ 	{
+-		if (strcmp(val, "bbf100") == 0)
+-			di.dev = ATHENA;
+-		else if (strcmp(val, "bbe100") == 0)
+-			di.dev = LUNA;
++		val = get_value((char*)responses[13]); // Model
++		if (val)
++		{
++			if (strcmp(val, "bbf100") == 0)
++				di.dev = ATHENA;
++			else if (strcmp(val, "bbe100") == 0)
++				di.dev = LUNA;
++		}
+ 	}
+ 
+ 	return di;
+diff --git a/src/exploit.c b/src/exploit.c
+index ab49586..b65f76c 100644
+--- a/src/exploit.c
++++ b/src/exploit.c
+@@ -189,7 +189,7 @@ static int sendOverflow(libusb_device_handle* dev)
+ 		return -1;
+ 	}
+ 
+-	ret = libusb_bulk_transfer(dev, FB_BULK_OUT_ENDPOINT, zero_buf, 0x100000, &transferred, 100);
++	ret = libusb_bulk_transfer(dev, FB_BULK_OUT_ENDPOINT, zero_buf, 0x100000, &transferred, 3000);
+ 	if (ret != 0)
+ 	{
+ 		printf("Overflow failed: %s\n", libusb_error_name(ret));
+diff --git a/src/main.c b/src/main.c
+index b309065..d8b718c 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -105,7 +105,14 @@ libusb_device_handle* getDevice(libusb_context* ctx)
+ 		}
+ 
+ 		libusb_set_auto_detach_kernel_driver(handle, true);
+-		libusb_claim_interface(handle, 0);
++		err = libusb_claim_interface(handle, 0);
++		if (err != 0)
++		{
++			printf("kibo: libusb error: Failed to claim interface 0: %s\n", libusb_error_name(err));
++			libusb_close(handle);
++			libusb_free_device_list(list, 1);
++			return NULL;
++		}
+ 	}
+ 
+ 	libusb_free_device_list(list, 1);

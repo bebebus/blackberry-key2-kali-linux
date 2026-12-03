@@ -1,0 +1,1 @@
+ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="STMPE keypad", RUN+="/usr/local/sbin/key2-remap-keys"

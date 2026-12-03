@@ -1,0 +1,592 @@
+#!/usr/bin/env python3
+"""
+BlackBerry KEY2 (Athena) Capacitive Keyboard Touchpad Driver v3
+Hardware: Synaptics RMI4 F01+F12 ("Athena_01") on /dev/i2c-1 @ 0x20
+Fixes over v2:
+  - Always reads F12_DATA_1 (32B) directly (avoids F12_DATA_15 lag/zero bug)
+  - Does not drop weak Z pressure through plastic keycaps
+  - Masks obj_type & 0x0F (accepts finger/gloved/stylus, rejects palm=3 & none=0)
+  - Zero touchdown lag (SETTLE_FRAMES=0, EMA_ALPHA=0.72, 8ms active poll + IRQ)
+  - Default mode: mouse (1-finger pointer, 1-finger tap=left click,
+    2-finger slide=scroll, 2-finger tap=right click); switchable via `key2-tp`
+"""
+
+import ctypes
+import errno
+import fcntl
+import glob
+import os
+import select
+import signal
+import struct
+import sys
+import time
+
+I2C_DEV = "/dev/i2c-1"
+I2C_ADDR = 0x20
+GPIO_CHIP = "/dev/gpiochip0"
+GPIO_IRQ = 31
+GPIO_RST = 45
+GPIO_2P8_EN = 70
+
+REG_PAGE_SELECT = 0xFF
+REG_F01_DATA0 = 0x04
+REG_F12_DATA1 = 0x06
+REG_F12_DATA15 = 0x07
+REG_F01_CTRL0 = 0x0C
+REG_F01_CTRL1 = 0x0D
+REG_F12_CTRL20 = 0x17
+REG_F12_CTRL28 = 0x1A
+F12_IRQ_MASK = 0x04
+MAX_FINGERS = 4
+SENSOR_MAX_X = 1080
+SENSOR_MAX_Y = 525
+
+MODE_FILE = "/run/key2-touchpad.mode"
+VALID_MODES = ("mouse", "scroll", "cursor", "off")
+
+TYPE_SUPPRESS_S = 0.28
+MAX_FRAME_JUMP = 260.0
+DEADZONE_MOUSE = 22.0
+DEADZONE_SCROLL = 36.0
+SCROLL_STEP_Y = 85.0
+SCROLL_STEP_X = 120.0
+CURSOR_STEP_X = 95.0
+CURSOR_STEP_Y = 80.0
+MOUSE_GAIN_X = 1.10
+MOUSE_GAIN_Y = 1.45
+EMA_ALPHA = 0.72
+TAP_MAX_TIME = 0.30
+TAP_MAX_MOVE = 38.0
+TOUCH_IDLE_TIMEOUT = 0.08
+
+GPIO_V2_GET_LINE_IOCTL = 0xC250B407
+GPIO_V2_LINE_GET_VALUES_IOCTL = 0xC010B40E
+GPIO_V2_LINE_SET_VALUES_IOCTL = 0xC010B40F
+GPIO_V2_LINE_FLAG_INPUT = 1 << 2
+GPIO_V2_LINE_FLAG_OUTPUT = 1 << 3
+GPIO_V2_LINE_FLAG_EDGE_FALLING = 1 << 5
+GPIO_V2_LINE_FLAG_BIAS_PULL_UP = 1 << 8
+
+I2C_RDWR = 0x0707
+I2C_M_RD = 0x0001
+
+UI_DEV_CREATE = 0x5501
+UI_DEV_DESTROY = 0x5502
+UI_DEV_SETUP = 0x405C5503
+UI_SET_EVBIT = 0x40045564
+UI_SET_KEYBIT = 0x40045565
+UI_SET_RELBIT = 0x40045566
+
+EV_SYN = 0x00
+EV_KEY = 0x01
+EV_REL = 0x02
+SYN_REPORT = 0
+
+REL_X = 0x00
+REL_Y = 0x01
+REL_HWHEEL = 0x06
+REL_WHEEL = 0x08
+
+BTN_LEFT = 0x110
+BTN_RIGHT = 0x111
+KEY_UP = 103
+KEY_LEFT = 105
+KEY_RIGHT = 106
+KEY_DOWN = 108
+BUS_VIRTUAL = 0x06
+
+
+class i2c_msg(ctypes.Structure):
+    _fields_ = [
+        ("addr", ctypes.c_uint16),
+        ("flags", ctypes.c_uint16),
+        ("len", ctypes.c_uint16),
+        ("buf", ctypes.POINTER(ctypes.c_uint8)),
+    ]
+
+
+class i2c_rdwr_data(ctypes.Structure):
+    _fields_ = [
+        ("msgs", ctypes.POINTER(i2c_msg)),
+        ("nmsgs", ctypes.c_uint32),
+    ]
+
+
+class SynapticsTouchpad:
+    def __init__(self):
+        self.cfd = os.open(GPIO_CHIP, os.O_RDWR)
+        self.lfd_2p8 = self._req_line(GPIO_2P8_EN, GPIO_V2_LINE_FLAG_OUTPUT, "key2-tp-2p8")
+        self.lfd_rst = self._req_line(GPIO_RST, GPIO_V2_LINE_FLAG_OUTPUT, "key2-tp-rst")
+        self.lfd_irq = self._req_line(
+            GPIO_IRQ,
+            GPIO_V2_LINE_FLAG_INPUT | GPIO_V2_LINE_FLAG_EDGE_FALLING | GPIO_V2_LINE_FLAG_BIAS_PULL_UP,
+            "key2-tp-irq",
+        )
+        fl = fcntl.fcntl(self.lfd_irq, fcntl.F_GETFL)
+        fcntl.fcntl(self.lfd_irq, fcntl.F_SETFL, fl | os.O_NONBLOCK)
+        self.i2cfd = os.open(I2C_DEV, os.O_RDWR)
+        self.power_on_and_init()
+
+    def _req_line(self, offset, flags, label):
+        buf = bytearray(592)
+        struct.pack_into("<I", buf, 0, offset)
+        b = label.encode()[:31]
+        buf[256 : 256 + len(b)] = b
+        struct.pack_into("<Q", buf, 288, flags)
+        struct.pack_into("<I", buf, 560, 1)
+        fcntl.ioctl(self.cfd, GPIO_V2_GET_LINE_IOCTL, buf, True)
+        return struct.unpack_from("<i", buf, 588)[0]
+
+    def _set_val(self, lfd, val):
+        buf = bytearray(16)
+        struct.pack_into("<QQ", buf, 0, 1 if val else 0, 1)
+        fcntl.ioctl(lfd, GPIO_V2_LINE_SET_VALUES_IOCTL, buf, True)
+
+    def get_irq_level(self):
+        buf = bytearray(16)
+        struct.pack_into("<QQ", buf, 0, 0, 1)
+        fcntl.ioctl(self.lfd_irq, GPIO_V2_LINE_GET_VALUES_IOCTL, buf, True)
+        return struct.unpack_from("<Q", buf, 0)[0] & 1
+
+    def drain_irq_events(self):
+        try:
+            while True:
+                data = os.read(self.lfd_irq, 48 * 32)
+                if not data:
+                    break
+        except BlockingIOError:
+            pass
+        except OSError:
+            pass
+
+    def read_reg(self, reg, n):
+        wbuf = (ctypes.c_uint8 * 1)(reg)
+        rbuf = (ctypes.c_uint8 * n)()
+        msgs = (i2c_msg * 2)(
+            i2c_msg(I2C_ADDR, 0, 1, wbuf),
+            i2c_msg(I2C_ADDR, I2C_M_RD, n, rbuf),
+        )
+        fcntl.ioctl(self.i2cfd, I2C_RDWR, i2c_rdwr_data(msgs, 2))
+        return bytes(rbuf)
+
+    def write_reg(self, reg, vals):
+        arr = [reg] + list(vals)
+        wbuf = (ctypes.c_uint8 * len(arr))(*arr)
+        msgs = (i2c_msg * 1)(i2c_msg(I2C_ADDR, 0, len(arr), wbuf))
+        fcntl.ioctl(self.i2cfd, I2C_RDWR, i2c_rdwr_data(msgs, 1))
+
+    def power_on_and_init(self):
+        self._set_val(self.lfd_2p8, 1)
+        time.sleep(0.005)
+        self._set_val(self.lfd_rst, 0)
+        time.sleep(0.020)
+        self._set_val(self.lfd_rst, 1)
+        time.sleep(0.090)
+        self.configure()
+
+    def configure(self):
+        self.write_reg(REG_PAGE_SELECT, [0x00])
+        self.write_reg(REG_F12_CTRL20, [0x01, 0x01, 0x00])
+        self.write_reg(REG_F12_CTRL28, [0xFF])
+        self.write_reg(REG_F01_CTRL0, [0x84, F12_IRQ_MASK])
+        self.read_reg(REG_F01_DATA0, 2)
+        self.read_reg(REG_F12_DATA1, MAX_FINGERS * 8)
+        self.drain_irq_events()
+
+    def poll_fingers(self):
+        st = self.read_reg(REG_F01_DATA0, 2)
+        dev_status, irq_status = st[0], st[1]
+        if dev_status & 0x80:
+            self.configure()
+            return ("reset", {}, 0)
+        if not (irq_status & F12_IRQ_MASK):
+            return None
+
+        # Always read all 32 bytes of F12_DATA_1 directly (no F12_DATA_15 gate!)
+        raw = self.read_reg(REG_F12_DATA1, MAX_FINGERS * 8)
+        fingers = {}
+        for i in range(MAX_FINGERS):
+            base = i * 8
+            obj_type = raw[base] & 0x0F
+            if obj_type == 0:
+                continue
+            if obj_type == 3:  # Palm
+                return ("palm", {}, irq_status)
+            x = raw[base + 1] | (raw[base + 2] << 8)
+            y = raw[base + 3] | (raw[base + 4] << 8)
+            z = raw[base + 5]
+            if x <= SENSOR_MAX_X and y <= SENSOR_MAX_Y:
+                fingers[i] = (obj_type, x, y, z)
+        return ("ok", fingers, irq_status)
+
+    def close(self):
+        try:
+            self.write_reg(REG_PAGE_SELECT, [0x00])
+            self.write_reg(REG_F01_CTRL0, [0x81, 0x00])
+        except OSError:
+            pass
+        for fd in (self.i2cfd, self.lfd_irq, self.lfd_rst):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            self._set_val(self.lfd_2p8, 0)
+            os.close(self.lfd_2p8)
+        except OSError:
+            pass
+        try:
+            os.close(self.cfd)
+        except OSError:
+            pass
+
+
+class VirtualInput:
+    def __init__(self):
+        self.fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
+        fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_SYN)
+        fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_KEY)
+        fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_REL)
+
+        for k in (BTN_LEFT, BTN_RIGHT, KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT):
+            fcntl.ioctl(self.fd, UI_SET_KEYBIT, k)
+        for r in (REL_X, REL_Y, REL_WHEEL, REL_HWHEEL):
+            fcntl.ioctl(self.fd, UI_SET_RELBIT, r)
+
+        name = b"BlackBerry KEY2 Capacitive Touchpad"
+        setup = struct.pack("<HHHH80sI", BUS_VIRTUAL, 0x0FCA, 0xA001, 3, name, 0)
+        fcntl.ioctl(self.fd, UI_DEV_SETUP, setup)
+        fcntl.ioctl(self.fd, UI_DEV_CREATE)
+
+    def _emit(self, etype, code, val):
+        os.write(self.fd, struct.pack("<qqHHi", 0, 0, etype, code, int(val)))
+
+    def sync(self):
+        self._emit(EV_SYN, SYN_REPORT, 0)
+
+    def wheel_v(self, det):
+        if det:
+            self._emit(EV_REL, REL_WHEEL, det)
+            self.sync()
+
+    def wheel_h(self, det):
+        if det:
+            self._emit(EV_REL, REL_HWHEEL, det)
+            self.sync()
+
+    def move(self, dx, dy):
+        if dx or dy:
+            if dx:
+                self._emit(EV_REL, REL_X, dx)
+            if dy:
+                self._emit(EV_REL, REL_Y, dy)
+            self.sync()
+
+    def click(self, btn):
+        self._emit(EV_KEY, btn, 1)
+        self.sync()
+        time.sleep(0.015)
+        self._emit(EV_KEY, btn, 0)
+        self.sync()
+
+    def tap_key(self, code):
+        self._emit(EV_KEY, code, 1)
+        self.sync()
+        self._emit(EV_KEY, code, 0)
+        self.sync()
+
+    def close(self):
+        try:
+            fcntl.ioctl(self.fd, UI_DEV_DESTROY)
+        except OSError:
+            pass
+        try:
+            os.close(self.fd)
+        except OSError:
+            pass
+
+
+def find_stmpe_event():
+    for p in sorted(glob.glob("/sys/class/input/event*/device/name")):
+        try:
+            if open(p).read().strip() == "STMPE keypad":
+                return "/dev/input/" + p.split("/")[4]
+        except OSError:
+            pass
+    return None
+
+
+def read_mode():
+    try:
+        m = open(MODE_FILE).read().strip().lower()
+        if m in VALID_MODES:
+            return m
+    except OSError:
+        pass
+    return "mouse"
+
+
+def write_mode(m):
+    try:
+        with open(MODE_FILE, "w") as f:
+            f.write(m + "\n")
+        os.chmod(MODE_FILE, 0o666)
+    except OSError:
+        pass
+
+
+def main():
+    running = True
+    mode = read_mode()
+    write_mode(mode)
+    reload_mode = False
+
+    def on_stop(signum, frame):
+        nonlocal running
+        running = False
+
+    def on_usr1(signum, frame):
+        nonlocal reload_mode
+        reload_mode = True
+
+    signal.signal(signal.SIGTERM, on_stop)
+    signal.signal(signal.SIGINT, on_stop)
+    signal.signal(signal.SIGUSR1, on_usr1)
+
+    tp = SynapticsTouchpad()
+    uinp = VirtualInput()
+
+    kbd_fd = None
+    kbd_dev = find_stmpe_event()
+    if kbd_dev:
+        try:
+            kbd_fd = os.open(kbd_dev, os.O_RDONLY | os.O_NONBLOCK)
+        except OSError:
+            kbd_fd = None
+
+    print(f"key2-touchpad v3: started (mode={mode}, kbd={kbd_dev})", flush=True)
+
+    last_key_time = 0.0
+    last_frame_time = 0.0
+    active_slot = None
+    touch_start_time = 0.0
+    start_x = start_y = 0.0
+    filt_x = filt_y = 0.0
+    max_fingers = 0
+    axis_lock = None
+    drag_active = False
+    acc_y = acc_x = 0.0
+    acc_mx = acc_my = 0.0
+    sample_logs = 0
+
+    def reset_touch():
+        nonlocal active_slot, max_fingers, axis_lock, drag_active
+        nonlocal acc_x, acc_y, acc_mx, acc_my
+        active_slot = None
+        max_fingers = 0
+        axis_lock = None
+        drag_active = False
+        acc_x = acc_y = 0.0
+        acc_mx = acc_my = 0.0
+
+    try:
+        while running:
+            if reload_mode:
+                reload_mode = False
+                new_m = read_mode()
+                if new_m != mode:
+                    mode = new_m
+                    reset_touch()
+                    print(f"key2-touchpad v3: mode -> {mode}", flush=True)
+
+            if tp.get_irq_level() == 0:
+                ready_fds = [tp.lfd_irq]
+                if kbd_fd is not None and select.select([kbd_fd], [], [], 0)[0]:
+                    ready_fds.append(kbd_fd)
+            else:
+                watch = [tp.lfd_irq]
+                if kbd_fd is not None:
+                    watch.append(kbd_fd)
+                timeout = 0.008 if active_slot is not None else 1.0
+                try:
+                    ready_fds, _, _ = select.select(watch, [], [], timeout)
+                except InterruptedError:
+                    continue
+
+            now = time.monotonic()
+
+            if kbd_fd is not None and kbd_fd in ready_fds:
+                try:
+                    while True:
+                        ev = os.read(kbd_fd, 24 * 16)
+                        if not ev:
+                            break
+                        for off in range(0, len(ev) - 23, 24):
+                            _, _, etype, _, _ = struct.unpack_from("<qqHHi", ev, off)
+                            if etype == EV_KEY:
+                                last_key_time = now
+                                reset_touch()
+                except BlockingIOError:
+                    pass
+                except OSError:
+                    pass
+
+            if active_slot is not None and (now - last_frame_time) > TOUCH_IDLE_TIMEOUT and tp.get_irq_level() == 1:
+                reset_touch()
+
+            if tp.lfd_irq not in ready_fds and tp.get_irq_level() == 1:
+                continue
+
+            tp.drain_irq_events()
+
+            try:
+                res = tp.poll_fingers()
+            except OSError as e:
+                if e.errno in (errno.EAGAIN, errno.ETIMEDOUT, errno.EREMOTEIO):
+                    time.sleep(0.005)
+                    continue
+                raise
+
+            if res is None:
+                continue
+
+            kind, fingers, _ = res
+            if mode == "off" or kind != "ok" or (now - last_key_time) < TYPE_SUPPRESS_S:
+                reset_touch()
+                continue
+
+            nf = len(fingers)
+            if nf > 0 and sample_logs < 25:
+                dt = (now - last_frame_time) * 1000.0 if last_frame_time else 0.0
+                print(f"sample[{sample_logs}] dt={dt:.1f}ms fingers={fingers}", flush=True)
+                sample_logs += 1
+            last_frame_time = now
+
+            if nf == 0:
+                if active_slot is not None:
+                    dur = now - touch_start_time
+                    dist = ((filt_x - start_x) ** 2 + (filt_y - start_y) ** 2) ** 0.5
+                    if mode == "mouse" and not drag_active and dur <= TAP_MAX_TIME and dist <= TAP_MAX_MOVE:
+                        uinp.click(BTN_RIGHT if max_fingers >= 2 else BTN_LEFT)
+                    reset_touch()
+                continue
+
+            if active_slot is None or active_slot not in fingers:
+                if active_slot is not None:
+                    reset_touch()
+                    continue
+                active_slot = min(fingers.keys())
+                _, fx, fy, _ = fingers[active_slot]
+                touch_start_time = now
+                start_x = filt_x = float(fx)
+                start_y = filt_y = float(fy)
+                max_fingers = nf
+                axis_lock = None
+                drag_active = False
+                continue
+
+            if nf > max_fingers:
+                max_fingers = nf
+
+            _, fx, fy, _ = fingers[active_slot]
+            raw_dx = fx - filt_x
+            raw_dy = fy - filt_y
+            if abs(raw_dx) > MAX_FRAME_JUMP or abs(raw_dy) > MAX_FRAME_JUMP:
+                continue
+
+            new_x = filt_x + EMA_ALPHA * raw_dx
+            new_y = filt_y + EMA_ALPHA * raw_dy
+            dx = new_x - filt_x
+            dy = new_y - filt_y
+            filt_x, filt_y = new_x, new_y
+
+            tot_dx = filt_x - start_x
+            tot_dy = filt_y - start_y
+            tot_dist = (tot_dx * tot_dx + tot_dy * tot_dy) ** 0.5
+
+            if mode == "mouse":
+                if not drag_active:
+                    if tot_dist >= DEADZONE_MOUSE:
+                        drag_active = True
+                        acc_mx = acc_my = 0.0
+                        continue
+                if drag_active:
+                    if nf >= 2:
+                        acc_y += dy
+                        while acc_y >= SCROLL_STEP_Y:
+                            uinp.wheel_v(1)
+                            acc_y -= SCROLL_STEP_Y
+                        while acc_y <= -SCROLL_STEP_Y:
+                            uinp.wheel_v(-1)
+                            acc_y += SCROLL_STEP_Y
+                    else:
+                        acc_mx += dx * MOUSE_GAIN_X
+                        acc_my += dy * MOUSE_GAIN_Y
+                        mx = int(acc_mx)
+                        my = int(acc_my)
+                        acc_mx -= mx
+                        acc_my -= my
+                        uinp.move(mx, my)
+
+            elif mode == "scroll":
+                if not drag_active:
+                    if tot_dist >= DEADZONE_SCROLL:
+                        drag_active = True
+                        axis_lock = "h" if abs(tot_dx) > abs(tot_dy) * 2.2 else "v"
+                        acc_x = acc_y = 0.0
+                if drag_active:
+                    if axis_lock == "v":
+                        acc_y += dy
+                        while acc_y >= SCROLL_STEP_Y:
+                            uinp.wheel_v(1)
+                            acc_y -= SCROLL_STEP_Y
+                        while acc_y <= -SCROLL_STEP_Y:
+                            uinp.wheel_v(-1)
+                            acc_y += SCROLL_STEP_Y
+                    elif axis_lock == "h":
+                        acc_x += dx
+                        while acc_x >= SCROLL_STEP_X:
+                            uinp.wheel_h(-1)
+                            acc_x -= SCROLL_STEP_X
+                        while acc_x <= -SCROLL_STEP_X:
+                            uinp.wheel_h(1)
+                            acc_x += SCROLL_STEP_X
+
+            elif mode == "cursor":
+                if not drag_active:
+                    if tot_dist >= DEADZONE_SCROLL:
+                        drag_active = True
+                        axis_lock = "h" if abs(tot_dx) > abs(tot_dy) * 1.4 else "v"
+                        acc_x = acc_y = 0.0
+                if drag_active:
+                    if axis_lock == "v":
+                        acc_y += dy
+                        while acc_y >= CURSOR_STEP_Y:
+                            uinp.tap_key(KEY_DOWN)
+                            acc_y -= CURSOR_STEP_Y
+                        while acc_y <= -CURSOR_STEP_Y:
+                            uinp.tap_key(KEY_UP)
+                            acc_y += CURSOR_STEP_Y
+                    elif axis_lock == "h":
+                        acc_x += dx
+                        while acc_x >= CURSOR_STEP_X:
+                            uinp.tap_key(KEY_RIGHT)
+                            acc_x -= CURSOR_STEP_X
+                        while acc_x <= -CURSOR_STEP_X:
+                            uinp.tap_key(KEY_LEFT)
+                            acc_x += CURSOR_STEP_X
+
+    finally:
+        if kbd_fd is not None:
+            try:
+                os.close(kbd_fd)
+            except OSError:
+                pass
+        uinp.close()
+        tp.close()
+        print("key2-touchpad v3: stopped cleanly", flush=True)
+
+
+if __name__ == "__main__":
+    main()
