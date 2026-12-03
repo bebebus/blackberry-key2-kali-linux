@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # BlackBerry KEY2 (Athena) Kali Linux / Debian arm64 Installer
-# Installs modular components: touchpad, keyboard, desktop, system, initrd
+# Installs modular components: touchpad, keyboard, desktop, ime, system, initrd
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -9,6 +9,7 @@ TARGET_USER="${SUDO_USER:-$(logname 2>/dev/null || echo "")}"
 DO_TOUCHPAD=0
 DO_KEYBOARD=0
 DO_DESKTOP=0
+DO_IME=0
 DO_SYSTEM=0
 DO_INITRD=0
 
@@ -20,10 +21,11 @@ Components (pick one or more, or --all):
   --touchpad          Install Synaptics Athena_01 capacitive keyboard touchpad driver
   --keyboard          Install native BlackBerry KEY2 physical keyboard remapper, XKB, StickyKeys
   --desktop           Install Xorg anti-GPU-crash/SWcursor, LightDM & 2x HiDPI XFCE4 configs
+  --ime               Install fcitx5 + Rime (rime-ice / 雾凇拼音) configs & env tuned for KEY2
   --system            Install USB NCM gadget (172.16.42.1) and console font/keymap services
   --initrd            Install custom Kali initrd builder (/usr/local/sbin/build-key2-initrd.sh)
-  --all               Install all components above
-  --user <username>   Target desktop user for XFCE4 configs & key2-tp sudoers (default: $SUDO_USER)
+  --all               Install all offline core components (touchpad, keyboard, desktop, system, initrd)
+  --user <username>   Target desktop user for XFCE4/IME configs & key2-tp sudoers (default: $SUDO_USER)
   -h, --help          Show this help message
 EOF
 }
@@ -38,6 +40,7 @@ while [ $# -gt 0 ]; do
     --touchpad) DO_TOUCHPAD=1 ;;
     --keyboard) DO_KEYBOARD=1 ;;
     --desktop)  DO_DESKTOP=1 ;;
+    --ime)      DO_IME=1 ;;
     --system)   DO_SYSTEM=1 ;;
     --initrd)   DO_INITRD=1 ;;
     --all)
@@ -146,6 +149,68 @@ install_desktop() {
   fi
 }
 
+install_ime() {
+  echo "=== Installing BlackBerry KEY2 Chinese IME (fcitx5 + fcitx5-rime + rime-ice) ==="
+  install -d /etc/X11/Xsession.d /etc/profile.d /etc/xdg/autostart
+  install -m 644 "$SCRIPT_DIR/ime/env/91fcitx5" /etc/X11/Xsession.d/91fcitx5
+  install -m 644 "$SCRIPT_DIR/ime/env/91fcitx5" /etc/profile.d/fcitx5.sh
+
+  for kv in \
+    "GTK_IM_MODULE=fcitx" \
+    "QT_IM_MODULE=fcitx" \
+    "XMODIFIERS=@im=fcitx" \
+    "SDL_IM_MODULE=fcitx" \
+    "GLFW_IM_MODULE=ibus"; do
+    key="${kv%%=*}"
+    if grep -q "^${key}=" /etc/environment 2>/dev/null; then
+      sed -i "s|^${key}=.*|${kv}|" /etc/environment
+    else
+      echo "$kv" >> /etc/environment
+    fi
+  done
+
+  if [ -f /usr/share/applications/org.fcitx.Fcitx5.desktop ]; then
+    install -m 644 /usr/share/applications/org.fcitx.Fcitx5.desktop /etc/xdg/autostart/org.fcitx.Fcitx5.desktop
+  fi
+
+  if [ -n "$TARGET_USER" ] && id "$TARGET_USER" >/dev/null 2>&1; then
+    USER_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6)"
+    mkdir -p "$USER_HOME/.config/fcitx5/conf" "$USER_HOME/.local/share/fcitx5/rime"
+    install -m 644 "$SCRIPT_DIR/ime/fcitx5/config" "$USER_HOME/.config/fcitx5/config"
+    install -m 644 "$SCRIPT_DIR/ime/fcitx5/profile" "$USER_HOME/.config/fcitx5/profile"
+    for f in xcb.conf classicui.conf rime.conf; do
+      install -m 644 "$SCRIPT_DIR/ime/fcitx5/conf/$f" "$USER_HOME/.config/fcitx5/conf/$f"
+    done
+
+    if [ ! -f "$USER_HOME/.local/share/fcitx5/rime/rime_ice.schema.yaml" ]; then
+      if command -v git >/dev/null 2>&1; then
+        echo "Cloning iDvel/rime-ice (雾凇拼音)..."
+        TMP_RIME="$(mktemp -d)"
+        if git clone --depth 1 https://github.com/iDvel/rime-ice.git "$TMP_RIME"; then
+          rm -rf "$TMP_RIME/.git" "$TMP_RIME/others"
+          cp -a "$TMP_RIME/." "$USER_HOME/.local/share/fcitx5/rime/"
+        else
+          echo "[WARN] Failed to clone iDvel/rime-ice; install it manually into $USER_HOME/.local/share/fcitx5/rime" >&2
+        fi
+        rm -rf "$TMP_RIME"
+      else
+        echo "[WARN] git not found; install iDvel/rime-ice manually into $USER_HOME/.local/share/fcitx5/rime" >&2
+      fi
+    fi
+
+    install -m 644 "$SCRIPT_DIR/ime/rime/default.custom.yaml" "$USER_HOME/.local/share/fcitx5/rime/default.custom.yaml"
+    chown -R "$TARGET_USER:$TARGET_USER" "$USER_HOME/.config/fcitx5" "$USER_HOME/.local/share/fcitx5"
+
+    if command -v rime_deployer >/dev/null 2>&1 && [ -f "$USER_HOME/.local/share/fcitx5/rime/rime_ice.schema.yaml" ]; then
+      echo "Pre-compiling rime-ice dictionary as $TARGET_USER (takes ~1-2 min on SDM660)..."
+      su - "$TARGET_USER" -c "rime_deployer --build '$USER_HOME/.local/share/fcitx5/rime' /usr/share/rime-data '$USER_HOME/.local/share/fcitx5/rime/build'"
+    fi
+    echo "[OK] Installed fcitx5 + rime-ice configs for '$TARGET_USER' (toggle EN/ZH with Ctrl+Space; re-login to activate in all apps)"
+  else
+    echo "[WARN] No valid --user specified; skipped per-user fcitx5/rime configs"
+  fi
+}
+
 install_system() {
   echo "=== Installing USB NCM Gadget (172.16.42.1) and Console Services ==="
   install -m 755 "$SCRIPT_DIR/system/key2-usb-gadget.sh" /usr/local/sbin/key2-usb-gadget.sh
@@ -166,6 +231,7 @@ install_initrd() {
 [ "$DO_TOUCHPAD" -eq 1 ] && install_touchpad
 [ "$DO_KEYBOARD" -eq 1 ] && install_keyboard
 [ "$DO_DESKTOP"  -eq 1 ] && install_desktop
+[ "$DO_IME"      -eq 1 ] && install_ime
 [ "$DO_SYSTEM"   -eq 1 ] && install_system
 [ "$DO_INITRD"   -eq 1 ] && install_initrd
 

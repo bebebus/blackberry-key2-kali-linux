@@ -25,6 +25,10 @@ Complete, hardware-verified open-source stack for running **native Kali Linux Ro
    - 绕过 Adreno 512 主线硬解死机 Bug（`sdm660-mainline/linux#96`）与 X11 缺字 Bug（`pmaports#3495`）：强制 `llvmpipe` 软件渲染 + `AccelMethod "none"` + 关闭 `xfwm4` 合成器；
    - 启用 **`Option "SWcursor" "on"`** 修复高通 MSM DRM 硬件光标消失问题；
    - 适配 4.5 寸 `1080×1620` 竖屏的 2× HiDPI 缩放（`540×810` 逻辑分辨率）与 `Adwaita-dark` 深色主题、`Noto Sans CJK SC` 中文字体、单条全宽顶部栏。
+6. **专为 KEY2 实体键盘调优的离线中文输入法（`fcitx5` + `fcitx5-rime` + 雾凇拼音）**
+   - 关闭 `Allow Overriding System XKB Settings` 与 `AlwaysSetToGroupLayout`，确保 `fcitx5` 永不破坏 `bbkey2` 的 `Alt` 数字层和 `SYM` 方向键；
+   - 清空 `fcitx5` 默认 `AltTriggerKeys (Shift_L)` 并禁用 Rime 单按 `Shift`/`Ctrl` 切英文，与黑莓单按粘滞键（`StickyKeys`）**零冲突**；
+   - 竖排 5 词深色候选栏（完美适配竖屏）、`Ctrl+Space` 一键中英切换、内置 `Alt+I` (`-`) / `Alt+O` (`+`) 与 `SYM+N/M` 翻页、完整启用 `librime-plugin-lua`（日期/时间/中英空格等）。
 
 ---
 
@@ -32,7 +36,7 @@ Complete, hardware-verified open-source stack for running **native Kali Linux Ro
 
 ```text
 .
-├── install.sh                         # 模块化一键安装脚本（--touchpad / --keyboard / --desktop / --system / --initrd / --all）
+├── install.sh                         # 模块化一键安装脚本（--touchpad / --keyboard / --desktop / --ime / --system / --initrd / --all）
 ├── touchpad/                          # 自研 Synaptics Athena_01 键盘电容触控驱动
 │   ├── key2-touchpad                  # GPIO v2 硬件中断 + I2C_RDWR + uinput 守护进程
 │   ├── key2-tp                        # 运行时模式切换 CLI（mouse / scroll / cursor / off / status）
@@ -51,6 +55,10 @@ Complete, hardware-verified open-source stack for running **native Kali Linux Ro
 │   ├── env/force-swrast.sh            # 强制 Mesa llvmpipe 软件渲染 + Qt 2x + 48px 光标
 │   ├── lightdm/                       # LightDM（密码登录、无自动登录、HiDPI Greeter）
 │   └── xfce4/                         # XFCE4 2x HiDPI、关合成器、单顶栏、双击容错、终端配置
+├── ime/                               # 中文输入法（fcitx5 + fcitx5-rime + 雾凇拼音 KEY2 专属调优）
+│   ├── fcitx5/                        # 禁用 XKB 覆盖与 Shift_L 误切、竖排深色候选栏
+│   ├── rime/default.custom.yaml       # 仅启用 rime_ice、5 候选、禁用 Shift 切英文、+ 键翻页
+│   └── env/91fcitx5                   # GTK/QT/XMODIFIERS/SDL 全局输入法环境变量
 ├── boot/                              # Kali 引导与自定义 initrd 构建
 │   ├── build-key2-initrd.sh           # 单流自定义 initrd 构造脚本（处理 _oot= 与早启 USB 网络）
 │   ├── loader.conf                    # systemd-boot 默认引导配置
@@ -82,8 +90,12 @@ sudo ./install.sh --touchpad --user "$USER"
 # 安装触控板 + 实体键盘原生手感 + 2x HiDPI XFCE4 桌面配置
 sudo ./install.sh --touchpad --keyboard --desktop --user "$USER"
 
-# 安装全部模块（含 USB NCM 网卡、控制台服务、自定义 initrd 生成器）
+# 安装全部离线核心模块（含触控、键盘、桌面、USB NCM 网卡、控制台服务、自定义 initrd 生成器）
 sudo ./install.sh --all --user "$USER"
+
+# 安装中文输入法（fcitx5 + fcitx5-rime + 雾凇拼音，需先 apt 安装 fcitx5 依赖）
+sudo apt-get install -y --no-install-recommends fcitx5 fcitx5-rime fcitx5-frontend-gtk2 fcitx5-frontend-gtk3 librime-bin librime-plugin-lua
+sudo ./install.sh --ime --user "$USER"
 ```
 
 > 若使用桌面模式，建议先安装精简依赖包：
@@ -121,6 +133,16 @@ sudo ./install.sh --all --user "$USER"
   - `SYM + V / B / N / M` = `Home` / `End` / `PageUp` / `PageDown`
   - `SYM + R` = `Esc`｜`SYM + Space` = `Tab`｜`SYM + BackSpace` = `Delete`
   - `SYM + Q(~) W(\`) T([) Y(]) Z({) X(}) U(<) I(>) O(^) P(%) A(=) G(\) H(|) J(&) C($)`
+
+### 3. 中文输入法（`fcitx5` + 雾凇拼音 `rime-ice`）
+| 操作 | 按键 / 触控方式 | 说明 |
+|---|---|---|
+| **切换中 / 英文** | **`Ctrl + Space`**（右下角 9 点 Speed Key + 空格） | 支持粘滞键：轻按一下 `Ctrl` 松手再按 `Space` 即可切换；单按 `Shift` 不会误切 |
+| **选第 1 个候选词** | **`Space`** | 绝大多数词直接空格上屏 |
+| **选第 1–5 候选词** | **直接触屏点选**，或 `Alt + W/E/R/S/D`（`1–5`） | 竖排 5 词深色候选栏，也可 `SYM + E/D`（↑/↓）上下移动再按 `Space` |
+| **候选翻页** | **`Alt + I`（`-`）/ `Alt + O`（`+`）**，或 `SYM + N/M`（PgUp/PgDn） | 双指在键盘触控板上下滑动同样支持翻页；`,` / `.` 保留直接上屏中文标点 `，` / `。` |
+| **输入原英文编码** | **`Enter`** | 直接上屏已键入的字母 |
+| **快捷日期 / 时间** | 拼音输 **`rq`** / **`sj`** | 由 `librime-plugin-lua` 动态生成当前日期/时间 |
 
 ---
 
@@ -161,6 +183,7 @@ sudo ./install.sh --all --user "$USER"
 - [`sdm660-mainline/linux`](https://github.com/sdm660-mainline/linux) & [`sdm660-mainline/u-boot`](https://github.com/sdm660-mainline/u-boot)
 - [Nura / postmarketOS BlackBerry KEY2 Generic Wiki](https://wiki.nura.eco/wiki/BlackBerry_KEY2_Generic_(blackberry-key2-generic))
 - [`BotchedRPR/kibo`](https://github.com/BotchedRPR/kibo) & [`Lineage-BBKey2/android_kernel_blackberry_sdm660`](https://github.com/Lineage-BBKey2/android_kernel_blackberry_sdm660)
+- [`fcitx/fcitx5`](https://github.com/fcitx/fcitx5) & [`iDvel/rime-ice`](https://github.com/iDvel/rime-ice)（雾凇拼音）
 
 ## License
 

@@ -1,0 +1,17 @@
+# BlackBerry KEY2 customization for rime-ice (雾凇拼音)
+# - Restrict schema list to rime_ice for fast deploy & low RAM
+# - Disable Shift/Ctrl inline ASCII switch so StickyKeys single-tap Shift works normally
+# - Add '+' (Alt+O on KEY2) as Page_Down next to '-' (Alt+I on KEY2)
+patch:
+  schema_list:
+    - schema: rime_ice
+  menu/page_size: 5
+  ascii_composer/switch_key:
+    Shift_L: noop
+    Shift_R: noop
+    Control_L: noop
+    Control_R: noop
+    Caps_Lock: clear
+    Eisu_toggle: clear
+  "key_binder/bindings:+":
+    - { when: has_menu, accept: plus, send: Page_Down }
